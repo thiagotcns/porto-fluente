@@ -1,0 +1,17 @@
+{
+  "id": "./",
+  "name": "Porto Fluente",
+  "short_name": "Porto Fluente",
+  "description": "Inglês para comércio exterior: ouvir, falar, escrever e conversar.",
+  "lang": "pt-BR",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#D5E8EE",
+  "theme_color": "#D5E8EE",
+  "icons": [
+    { "src": "icone-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icone-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icone-redondo-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
