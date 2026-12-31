@@ -228,6 +228,8 @@ textarea.campo{display:block;min-height:120px;resize:none}
 @keyframes chover{to{transform:translateY(112vh) rotate(540deg)}}
 .chegada .ganho{animation:pular .5s .45s ease-out}
 .reserva{margin-top:14px}
+.treino{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;align-items:center;margin:14px 0}
+.treino[hidden]{display:none}
 #teste-mic p{margin-block:8px 12px}
 #teste-estado{min-height:3em;font-weight:600}
 dialog{border:0;border-radius:24px;padding:24px;width:min(100% - 40px,420px);color:var(--casco)}
@@ -1796,7 +1798,7 @@ const ERROS_MIC = {
 const avisoMic = codigo => (ERROS_MIC[codigo] || "Não consegui ouvir.") + (codigo === "no-speech" ? "" : ` (código: ${codigo})`);
 const pausa = ms => new Promise(ok => setTimeout(ok, ms));
 /* ouve uma frase; parcial(texto) enquanto fala, pronto(texto) no fim, falhou(código) se não der */
-async function escutar(botao, parcial, pronto, falhou) {
+async function escutar(botao, parcial, pronto, falhou, nota) {
   if (microfone) { try { microfone.stop(); } catch (e) {} return; }
   if (botao.classList.contains("ouvindo")) return pararMicrofone();
   pararMicrofone(); calar();
@@ -1812,20 +1814,26 @@ async function escutar(botao, parcial, pronto, falhou) {
   for (let vez = 0; ; vez++) {
     await pausa(vez ? esperaMic * 3 : esperaMic);
     if (n !== micN) return;
-    const [texto, erro] = await ouvirUmaVez(parcial, n);
+    const [texto, erro] = await ouvirUmaVez(parcial, n, nota);
     if (n !== micN) return;
     if (texto) return fim(pronto, texto);
     if (vez || !["audio-capture", "aborted", "network", "tempo"].includes(erro)) return fim(falhou, erro);
   }
 }
-function ouvirUmaVez(parcial, n) {
+/* o serviço de voz manda até 5 palpites; nota(texto) escolhe o que mais combina com a frase pedida */
+function ouvirUmaVez(parcial, n, nota = () => 0) {
   return new Promise(resolver => {
     const r = new Escuta(); let texto = "", erro = "no-speech";
     const acabar = () => { clearTimeout(relogio); if (microfone === r) microfone = null; resolver([texto, erro]); };
     const relogio = setTimeout(() => { erro = "tempo"; try { r.abort(); } catch (e) {} acabar(); }, limiteMic);
-    r.lang = "en-US"; r.continuous = false; r.interimResults = !ANDROID; r.maxAlternatives = 1;
+    r.lang = "en-US"; r.continuous = false; r.interimResults = !ANDROID; r.maxAlternatives = 5;
     /* no Android cada resultado já traz a frase inteira; juntar repetiria as palavras */
-    r.onresult = e => { if (n !== micN) return; const t = [...e.results].map(x => x[0].transcript.trim()); texto = ANDROID ? t[t.length - 1] : t.join(" ").trim(); parcial(texto); };
+    r.onresult = e => {
+      if (n !== micN) return;
+      const res = ANDROID ? [e.results[e.results.length - 1]] : [...e.results], palpites = [];
+      for (let k = 0; k < Math.max(...res.map(x => x.length)); k++) palpites.push(res.map(x => (x[k] || x[0]).transcript.trim()).join(" ").trim());
+      texto = palpites.reduce((a, b) => nota(b) > nota(a) ? b : a); parcial(texto);
+    };
     r.onerror = e => { erro = e.error || "desconhecido"; };
     r.onend = acabar;
     try { microfone = r; r.start(); } catch (e) { erro = "aborted"; acabar(); }
@@ -1847,15 +1855,42 @@ function distancia(a, b) {
   for (let i = 1; i <= a.length; i++) { const n = [i]; for (let j = 1; j <= b.length; j++) n[j] = Math.min(n[j - 1] + 1, l[j] + 1, l[j - 1] + (a[i - 1] !== b[j - 1])); l = n; }
   return l[b.length];
 }
+/* esqueleto sonoro da palavra: junta sons que o sotaque brasileiro aproxima (th/t/d, h mudo, vogais, final -ed) */
+const somDe = p => p.replace(/^(kn|gn)/, "n").replace(/^wr/, "r").replace(/^wh/, "w").replace(/ph/g, "f").replace(/gh/g, "").replace(/tch|sh|ch|ti(?=on)/g, "x").replace(/ck/g, "k").replace(/c(?=[eiy])/g, "s").replace(/[cq]/g, "k")
+  .replace(/th/g, "t").replace(/([^aeiou])ed$/, "$1t").replace(/z/g, "s").replace(/d/g, "t").replace(/h/g, "").replace(/m$/, "n").replace(/(.)\1/g, "$1").replace(/(?!^)[aeiouyw]+/g, "").replace(/^[aeiouy]+/, "a").replace(/(.)\1/g, "$1");
+const numero = p => /\d/.test(p);
+function soaIgual(x, y) {
+  if (x === y) return true;
+  if (numero(x) || numero(y) || (x === "not") !== (y === "not")) return false;
+  const a = somDe(x), b = somDe(y), menor = Math.min(x.length, y.length);
+  return (menor > 3 && distancia(x, y) <= (menor > 7 ? 2 : 1)) || (a.length > 1 && a === b) || (a.length > 3 && b.length > 3 && distancia(a, b) <= 1);
+}
 /* quais palavras do alvo foram ditas, na ordem */
 function ditas(alvo, dito) {
-  const a = palavras(alvo), b = palavras(dito), igual = (x, y) => x === y || (x.length > 4 && distancia(x, y) <= 1);
+  const a = palavras(alvo), b = palavras(dito);
+  /* “freetime” vale por “free time”, e “nava sheva” por “navasheva” */
+  for (let j = 0; j < b.length; j++) for (let i = 0; i < a.length; i++) {
+    if (a[i + 1] && b[j] === a[i] + a[i + 1]) { b.splice(j, 1, a[i], a[i + 1]); break; }
+    if (b[j + 1] && a[i].length > 5 && !a.includes(b[j]) && !a.includes(b[j + 1]) && soaIgual(a[i], b[j] + b[j + 1])) { b.splice(j, 2, a[i]); break; }
+  }
   const m = Array.from({ length: a.length + 1 }, () => Array(b.length + 1).fill(0));
-  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) m[i][j] = igual(a[i], b[j]) ? m[i + 1][j + 1] + 1 : Math.max(m[i + 1][j], m[i][j + 1]);
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) m[i][j] = soaIgual(a[i], b[j]) ? Math.max(m[i + 1][j + 1] + 1, m[i + 1][j], m[i][j + 1]) : Math.max(m[i + 1][j], m[i][j + 1]);
   const r = []; let i = 0, j = 0;
-  while (i < a.length) { if (j < b.length && igual(a[i], b[j])) { r.push(true); i++; j++; } else if (j < b.length && m[i][j + 1] >= m[i + 1][j]) j++; else { r.push(false); i++; } }
+  while (i < a.length) { if (j < b.length && soaIgual(a[i], b[j]) && m[i][j] === m[i + 1][j + 1] + 1) { r.push(true); i++; j++; } else if (j < b.length && m[i][j + 1] >= m[i + 1][j]) j++; else { r.push(false); i++; } }
   return r;
 }
+/* de 0 a 1: palavrinhas, nomes próprios e siglas pesam menos, porque o serviço de voz costuma errar ou engolir */
+const LEVES = new Set("a an the to of in on at for by is are it and or with as we our you your i".split(" "));
+function pesos(alvo) {
+  return alvo.split(" ").flatMap((x, i) => palavras(x).map(p => LEVES.has(p) ? .4 : i && /^[A-Z]/.test(x) ? .4 : 1));
+}
+function notaFala(alvo, r) {
+  const w = pesos(alvo), soma = w.reduce((a, b) => a + b, 0);
+  /* número errado ou omitido nunca passa: muda prazo e valor */
+  const numerosOk = palavras(alvo).every((p, i) => !numero(p) || r[i]);
+  return w.reduce((t, x, i) => t + (r[i] ? x : 0), 0) / soma * (numerosOk ? 1 : PASSA * .99);
+}
+const PASSA = .62;
 const temIdeia = (texto, [re]) => new RegExp(`\\b(${re})\\b`).test(limpar(texto));
 const deslize = texto => (DESLIZES.find(([re]) => re.test(limpar(texto))) || [])[1] || "";
 
@@ -1892,7 +1927,7 @@ function porEscrita(q, area, titulo) {
     c.readOnly = true; c.classList.add(certo ? "certa" : "errada"); return certo;
   };
 }
-/* na fala, cada pessoa tem três tentativas; depois disso a lição segue */
+/* na fala, cada pessoa tem três tentativas, e as palavras já acertadas continuam valendo; depois disso a lição segue */
 const TENTATIVAS = 3;
 let tentarDeNovo = () => {};
 function porFala(q, area) {
@@ -1907,6 +1942,8 @@ function porFala(q, area) {
   campo.onkeydown = e => { if (e.key === "Enter" && !$("conferir").disabled) { e.preventDefault(); $("conferir").click(); } };
   reserva.append(criar("p", "dica", DICA_TECLADO), campo);
   const abrirReserva = () => { reserva.hidden = false; };
+  const treino = criar("div", "treino"); treino.hidden = true;
+  let boas = []; const juntas = t => ditas(q.fala, t).map((x, i) => x || !!boas[i]);
   if (micRuim) abrirReserva();
   mic.onclick = () => {
     if (!mic.classList.contains("ouvindo")) est.textContent = "Ouvindo. Pode falar";
@@ -1914,17 +1951,19 @@ function porFala(q, area) {
       abrirReserva(); const n = fila[0].erros = (fila[0].erros || 0) + 1;
       if (n >= TENTATIVAS) { fila[0].erros--; dito = est.textContent = ""; return conferir(); }
       est.textContent = `${avisoMic(c)} Tentativa ${n} de ${TENTATIVAS}.`;
-    });
+    }, t => notaFala(q.fala, juntas(t)));
   };
   tentarDeNovo = n => {
     est.textContent = `Tentativa ${n} de ${TENTATIVAS}. ${observacao || "Ouça a frase e tente de novo."}`;
     dito = campo.value = ""; liberar(false); est.scrollIntoView({ block: "nearest" }); (reserva.hidden ? mic : campo).focus({ preventScroll: true });
   };
-  area.append(m, mic, est, reserva, botaoPular("Não posso falar agora"));
+  area.append(m, mic, est, treino, reserva, botaoPular("Não posso falar agora"));
   respondeu = () => {
-    const r = ditas(q.fala, dito), certo = r.filter(Boolean).length / r.length >= .7; let k = 0;
-    p.querySelectorAll("span").forEach(s => { const n = palavras(s.textContent).length, ok = r.slice(k, k + n).every(Boolean); k += n; s.className = ok ? "sim" : "nao"; s.style.color = ""; });
-    if (r.includes(false)) observacao = "Repita com calma as palavras sublinhadas em vermelho.";
+    const r = boas = juntas(dito), certo = notaFala(q.fala, r) >= PASSA, faltam = []; let k = 0;
+    p.querySelectorAll("span").forEach(s => { const n = palavras(s.textContent).length, ok = r.slice(k, k + n).every(Boolean); k += n; s.className = ok ? "sim" : "nao"; s.style.color = ""; if (!ok) faltam.push(s.textContent.replace(/[^\w'À-ÿ-]/g, "")); });
+    if (faltam.length) observacao = certo ? "Entendi a frase. Para melhorar, treine as palavras em vermelho." : "Toque nas palavras em vermelho para ouvir devagar. As verdes já valem.";
+    treino.hidden = !faltam.length;
+    treino.replaceChildren(botaoSom(q.fala, { lento: true }), ...[...new Set(faltam)].map(x => { const b = criar("button", "relevo peca", x); b.lang = "en"; b.type = "button"; b.setAttribute("aria-label", "Ouvir " + x); b.onclick = () => falar(x, { lento: true }); return b; }));
     return certo;
   };
 }
@@ -1988,7 +2027,7 @@ $("texto-conversa").oninput = e => { $("enviar").disabled = !e.target.value.trim
 $("texto-conversa").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); responder(e.target.value); } };
 $("enviar").onclick = () => { responder($("texto-conversa").value); $("texto-conversa").focus(); };
 $("ver-exemplo").onclick = mostrarExemplo;
-$("mic-conversa").onclick = () => escutar($("mic-conversa"), t => { $("texto-conversa").value = t; }, responder, c => anotar("Microfone:", avisoMic(c) + " " + DICA_TECLADO, true));
+$("mic-conversa").onclick = () => escutar($("mic-conversa"), t => { $("texto-conversa").value = t; }, responder, c => anotar("Microfone:", avisoMic(c) + " " + DICA_TECLADO, true), t => conversa.turnos[turno]?.ideias.filter(i => temIdeia(dito + " " + t, i)).length || 0);
 $("testar-mic").onclick = () => { $("teste-estado").textContent = isSecureContext && location.protocol !== "content:" ? "" : "Este arquivo foi aberto direto no aparelho. O microfone costuma exigir um endereço https."; $("teste-mic").showModal(); };
 $("teste-botao").onclick = () => {
   $("teste-estado").textContent = "Ouvindo. Pode falar";
