@@ -1,5 +1,5 @@
 /* Guarda o app no aparelho. Com internet, busca a versão nova; sem internet, usa a guardada. */
-const GUARDADO = "porto-fluente-v6";
+const GUARDADO = "porto-fluente-v7";
 const ARQUIVOS = ["./", "manifest.webmanifest", "icone-192.png", "icone-512.png", "icone-redondo-512.png"];
 self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(GUARDADO).then(c => c.addAll(ARQUIVOS))); });
 self.addEventListener("activate", e => e.waitUntil(caches.keys()
